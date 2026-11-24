@@ -9,7 +9,7 @@ namespace PokeArena.Infrastructure.Matchmaking;
 public sealed class PostgresMatchmakingDeckReader(PokeArenaDbContext db) : IMatchmakingDeckReader
 {
     /// <summary>Lee todas las cartas del deck y su propietario desde la vista publicada por el módulo de mazos.</summary>
-    public async Task<MatchmakingDeck?> FindAsync(string deckId, CancellationToken token)
+    public async Task<MatchmakingDeck?> FindAsync(Guid playerId, string deckId, CancellationToken token)
     {
         try
         {

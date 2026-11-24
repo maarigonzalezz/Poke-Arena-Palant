@@ -21,7 +21,6 @@ public sealed class PokeArenaDbContext(DbContextOptions<PokeArenaDbContext> opti
     internal DbSet<MatchmakingDeckRow> MatchmakingDeckRows => Set<MatchmakingDeckRow>();
     internal DbSet<PlayerDeckRecord> PlayerDecks => Set<PlayerDeckRecord>();
     internal DbSet<PlayerDeckCardRecord> PlayerDeckCards => Set<PlayerDeckCardRecord>();
-    internal DbSet<PlayerDeckRecord> PlayerDecks => Set<PlayerDeckRecord>();
     // Conjunto de tablas auxiliares
     // + Habilidades
     internal DbSet<AbilityRecord> Abilities => Set<AbilityRecord>();
@@ -61,13 +60,6 @@ public sealed class PokeArenaDbContext(DbContextOptions<PokeArenaDbContext> opti
         deckCard.HasOne<PlayerDeckRecord>().WithMany().HasForeignKey(x => x.DeckId).OnDelete(DeleteBehavior.Cascade);
         deckCard.HasOne<Card>().WithMany().HasForeignKey(x => x.CardId).OnDelete(DeleteBehavior.Restrict);
 
-        var playerDeck = model.Entity<PlayerDeckRecord>();
-        playerDeck.ToTable("player_decks");
-        playerDeck.HasKey(x => x.Id);
-        playerDeck.Property(x => x.Id).HasMaxLength(MatchmakingRules.MaximumDeckIdLength);
-        playerDeck.Property(x => x.Name).HasMaxLength(80);
-        playerDeck.Property(x => x.CardIds).HasColumnName("card_ids");
-        playerDeck.HasOne<Player>().WithMany().HasForeignKey(x => x.PlayerId).OnDelete(DeleteBehavior.Cascade);
         var match = model.Entity<GameMatch>();
         match.ToTable("matches");
         match.HasKey(x => x.Id);

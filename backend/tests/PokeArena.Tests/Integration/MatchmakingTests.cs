@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.EntityFrameworkCore;
 using PokeArena.Application.Matchmaking;
+using PokeArena.Application.Decks;
 using PokeArena.Domain.Matchmaking;
 using PokeArena.Infrastructure.Persistence;
 
@@ -23,14 +24,6 @@ public sealed partial class MatchmakingTests(CatalogFixture fixture)
     {
         await fixture.Reset();
         await fixture.Execute($"""
-            CREATE TABLE IF NOT EXISTS test_matchmaking_decks (
-                id text PRIMARY KEY, player_id uuid NOT NULL REFERENCES players(id), name text NOT NULL);
-            CREATE TABLE IF NOT EXISTS test_matchmaking_deck_cards (
-                deck_id text REFERENCES test_matchmaking_decks(id), card_id bigint REFERENCES cards(id));
-            DROP VIEW IF EXISTS matchmaking_deck_source;
-            CREATE VIEW matchmaking_deck_source AS
-                SELECT d.id AS deck_id,d.player_id,d.name,c.card_id
-                FROM test_matchmaking_decks d LEFT JOIN test_matchmaking_deck_cards c ON c.deck_id=d.id;
             INSERT INTO players(id,identity_provider,provider_subject,cubes,elo)
             VALUES ('{first}','Google','first',8,0),('{second}','Google','second',8,50);
             INSERT INTO cards(code,name,cost,power,card_type,rarity,ability_code)
@@ -87,15 +80,15 @@ public sealed partial class MatchmakingTests(CatalogFixture fixture)
         Assert.NotNull(current.MatchId);
         Assert.Equal(HttpStatusCode.Conflict,(await client.PostAsJsonAsync("/api/player/matchmaking/ranked",new { deckId=FirstOtherDeck })).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict,(await client.DeleteAsync($"/api/player/matchmaking/{a.Id}")).StatusCode);
-        Assert.Equal(12,await fixture.Count("SELECT cardinality(card_ids) FROM match_players WHERE deck_id='first-deck'"));
+        Assert.Equal(12,await fixture.Count($"SELECT cardinality(card_ids) FROM match_players WHERE deck_id='{FirstDeck}'"));
     }
 
     [IntegrationFact]
     public async Task Match_state_shows_own_hand_and_public_opponent_counts_and_advances_after_timer()
     {
         await Seed();
-        await Start(first, "first-deck");
-        await Start(second, "second-deck");
+        await Start(first, FirstDeck);
+        await Start(second, SecondDeck);
         Assert.Equal(1, await Process());
         using var client = Client(first);
         var current = (await client.GetFromJsonAsync<MatchSearchResult>("/api/player/matchmaking/current"))!;
@@ -119,7 +112,7 @@ public sealed partial class MatchmakingTests(CatalogFixture fixture)
         Assert.DoesNotContain("handCardIds", initialJson, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("botCardIds", initialJson, StringComparison.OrdinalIgnoreCase);
 
-        await fixture.Execute($"UPDATE matches SET turn_ends_at=NOW()-INTERVAL '1 second' WHERE id='{current.MatchId}'");
+        await fixture.Execute($"UPDATE matches SET turn_ends_at='{DateTime.UtcNow.AddSeconds(-1):O}'::timestamptz WHERE id='{current.MatchId}'");
         var advanceResponse = await client.PostAsync(
             $"/api/player/matchmaking/{current.MatchId}/turn/advance", null);
         Assert.True(advanceResponse.StatusCode == HttpStatusCode.OK,
@@ -140,8 +133,8 @@ public sealed partial class MatchmakingTests(CatalogFixture fixture)
     public async Task Player_can_play_and_discard_cards_and_per_card_energy_applies_next_turn()
     {
         await Seed();
-        await Start(first, "first-deck");
-        await Start(second, "second-deck");
+        await Start(first, FirstDeck);
+        await Start(second, SecondDeck);
         Assert.Equal(1, await Process());
         using var client = Client(first);
         var current = (await client.GetFromJsonAsync<MatchSearchResult>("/api/player/matchmaking/current"))!;
@@ -183,7 +176,7 @@ public sealed partial class MatchmakingTests(CatalogFixture fixture)
         Assert.Single(afterDiscard.Player.CemeteryCards);
         Assert.Equal("/files/card-original.png", afterDiscard.Player.CemeteryCards[0].ImagePath);
 
-        await fixture.Execute($"UPDATE matches SET turn_ends_at=NOW()-INTERVAL '1 second' WHERE id='{current.MatchId}'");
+        await fixture.Execute($"UPDATE matches SET turn_ends_at='{DateTime.UtcNow.AddSeconds(-1):O}'::timestamptz WHERE id='{current.MatchId}'");
         var advance = await client.PostAsync($"/api/player/matchmaking/{current.MatchId}/turn/advance", null);
         Assert.Equal(HttpStatusCode.OK, advance.StatusCode);
         var next = (await advance.Content.ReadFromJsonAsync<MatchStateResult>())!;
@@ -195,8 +188,8 @@ public sealed partial class MatchmakingTests(CatalogFixture fixture)
     public async Task Completing_match_records_winner_and_pays_ranked_pot_only_once()
     {
         await Seed();
-        await Start(first, "first-deck");
-        await Start(second, "second-deck");
+        await Start(first, FirstDeck);
+        await Start(second, SecondDeck);
         Assert.Equal(1, await Process());
         using var client = Client(first);
         var current = (await client.GetFromJsonAsync<MatchSearchResult>("/api/player/matchmaking/current"))!;
@@ -205,7 +198,7 @@ public sealed partial class MatchmakingTests(CatalogFixture fixture)
             SET played_card_ids=ARRAY[(SELECT id FROM cards WHERE code='MATCH-1')],
                 played_location_slots=ARRAY[1]
             WHERE match_id='{current.MatchId}' AND player_id='{first}';
-            UPDATE matches SET turn_number=6,turn_ends_at=NOW()-INTERVAL '1 second'
+            UPDATE matches SET turn_number=6,turn_ends_at='{DateTime.UtcNow.AddSeconds(-1):O}'::timestamptz
             WHERE id='{current.MatchId}';
             """);
 
@@ -231,12 +224,12 @@ public sealed partial class MatchmakingTests(CatalogFixture fixture)
     public async Task A_draw_returns_both_ranked_stakes()
     {
         await Seed();
-        await Start(first, "first-deck");
-        await Start(second, "second-deck");
+        await Start(first, FirstDeck);
+        await Start(second, SecondDeck);
         Assert.Equal(1, await Process());
         using var client = Client(first);
         var current = (await client.GetFromJsonAsync<MatchSearchResult>("/api/player/matchmaking/current"))!;
-        await fixture.Execute($"UPDATE matches SET turn_number=6,turn_ends_at=NOW()-INTERVAL '1 second' WHERE id='{current.MatchId}'");
+        await fixture.Execute($"UPDATE matches SET turn_number=6,turn_ends_at='{DateTime.UtcNow.AddSeconds(-1):O}'::timestamptz WHERE id='{current.MatchId}'");
 
         var response = await client.PostAsJsonAsync($"/api/player/matchmaking/{current.MatchId}/turn/advance",
             new { turnNumber = 6 });
@@ -252,8 +245,8 @@ public sealed partial class MatchmakingTests(CatalogFixture fixture)
     public async Task Missing_playable_locations_keeps_both_searches_open_and_retries_when_fixed()
     {
         await Seed();
-        await Start(first, "first-deck");
-        await Start(second, "second-deck");
+        await Start(first, FirstDeck);
+        await Start(second, SecondDeck);
         await fixture.Execute("UPDATE locations SET active=false");
 
         Assert.Equal(0, await Process());
@@ -263,6 +256,7 @@ public sealed partial class MatchmakingTests(CatalogFixture fixture)
         await fixture.Execute("UPDATE locations SET active=true");
         Assert.Equal(1, await Process());
         Assert.Equal(1, await fixture.Count("SELECT count(*) FROM matches"));
+        Assert.Equal(0, await fixture.Count("SELECT count(*) FROM matchmaking_searches WHERE end_reason IS NOT NULL"));
     }
 
     [IntegrationFact]
@@ -272,8 +266,8 @@ public sealed partial class MatchmakingTests(CatalogFixture fixture)
         var contextId = Guid.NewGuid();
         await using var scope = fixture.CreateScope();
         var service = scope.ServiceProvider.GetRequiredService<MatchmakingService>();
-        await service.StartAsync(first, "first-deck", "Tournament", contextId, default);
-        await service.StartAsync(second, "second-deck", "Tournament", contextId, default);
+        await service.StartAsync(first, FirstDeck, "Tournament", contextId, default);
+        await service.StartAsync(second, SecondDeck, "Tournament", contextId, default);
 
         Assert.Equal(1, await service.ProcessAsync(default));
         Assert.Equal(1, await fixture.Count("""
@@ -289,27 +283,22 @@ public sealed partial class MatchmakingTests(CatalogFixture fixture)
     public async Task Player_can_save_an_owned_deck_and_enter_matchmaking_with_it()
     {
         await Seed();
-        await fixture.Execute("""
-            DROP VIEW matchmaking_deck_source;
-            CREATE VIEW matchmaking_deck_source AS
-            SELECT deck.id AS deck_id, deck.player_id, deck.name, cards.card_id
-            FROM player_decks deck
-            CROSS JOIN LATERAL unnest(deck.card_ids) AS cards(card_id);
-            """);
         using var client = Client(first);
         var cardCodes = Enumerable.Range(1, 12).Select(n => $"MATCH-{n}").ToArray();
-        var response = await client.PostAsJsonAsync("/api/player/decks",
-            new { name = "Mazo de prueba", cardCodes });
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var deck = (await response.Content.ReadFromJsonAsync<PlayerDeckResult>())!;
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/player/decks") {
+            Content = JsonContent.Create(new { name = "Mazo de prueba", cardCodes })
+        };
+        request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
+        var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var deck = (await response.Content.ReadFromJsonAsync<DeckResult>())!;
         Assert.Equal("Mazo de prueba", deck.Name);
         Assert.Equal(12, deck.CardCodes.Count);
 
         var options = await client.GetFromJsonAsync<IReadOnlyList<MatchmakingDeckOption>>(
             "/api/player/matchmaking/decks");
-        Assert.Contains(options!, option => option.Id == deck.Id);
-        var search = await Start(first, deck.Id);
+        Assert.Contains(options!, option => option.Id == deck.Id.ToString());
+        var search = await Start(first, deck.Id.ToString());
         Assert.Equal("Searching", search.Status);
     }
 

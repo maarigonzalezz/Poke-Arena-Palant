@@ -29,6 +29,9 @@ public sealed class DeckMatchmakingTests(CatalogFixture fixture)
                 FROM generate_series(1,12) n;
             INSERT INTO player_cards(player_id,card_id,copies)
                 SELECT p.id,c.id,1 FROM players p CROSS JOIN cards c;
+            INSERT INTO locations(name,description,max_cards,energy_mode,extra_energy,effect_type,effect_parameters,image_status,active,current_version)
+                SELECT 'Arena '||n,'Ubicación de integración',4,'Fixed',0,'None',jsonb_build_object(),'Ready',true,1
+                FROM generate_series(1,3) n;
             """);
     }
 

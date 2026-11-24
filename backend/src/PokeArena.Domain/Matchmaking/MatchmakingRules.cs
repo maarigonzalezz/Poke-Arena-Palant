@@ -9,6 +9,9 @@ public static class MatchmakingRules
     public const int MaximumHandSize = 7;
     public const int TurnDurationSeconds = 30;
     public const int InitialTurn = 1;
+    public const int LastTurn = 6;
+    public const int LocationCount = 3;
+    public const int MinimumUnrestrictedLocations = 2;
     public const int InitialEloRange = 100;
     public const int EloRangeStep = 50;
     public const int WidenEverySeconds = 15;
@@ -58,7 +61,7 @@ public static class MatchmakingRules
     public static int BaseTurnEnergy(int turn) => turn switch
     {
         <= 0 => 0,
-        >= 7 => 7,
+        >= LastTurn => LastTurn + 1,
         _ => turn + 1
     };
 

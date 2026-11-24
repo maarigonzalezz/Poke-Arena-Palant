@@ -31,6 +31,7 @@ interface PlayerExperiencePageProps {
   remoteData?: boolean;
   cubeBalance?: number;
   playerName?: string;
+  onRefreshPlayer?: () => void;
 }
 
 /** Presenta las pantallas de jugador y recibe los puntos de integración de autenticación y datos. */
@@ -47,6 +48,7 @@ export default function PlayerExperiencePage({
   remoteData = false,
   cubeBalance = STARTING_CUBE_BALANCE,
   playerName = "Jugador",
+  onRefreshPlayer,
 }: PlayerExperiencePageProps) {
   const [stage, setStage] = useState<Stage>(initialStage);
   const [section, setSection] = useState<Section>("catalog");
@@ -61,7 +63,8 @@ export default function PlayerExperiencePage({
     cost: costFilter === "" ? undefined : Number(costFilter),
     ownedOnly: onlyOwned, pageSize: PAGE_SIZE,
   });
-  const collectionPage = usePlayerCardPage(remoteData && (stage === "welcome" || (stage === "game" && (section === "collection" || section === "decks"))), true, { pageSize: COLLECTION_PAGE_SIZE });
+  // El total de la colección se consulta al ingresar, también cuando la primera pantalla es Catálogo.
+  const collectionPage = usePlayerCardPage(remoteData && stage !== "login", true, { pageSize: COLLECTION_PAGE_SIZE });
   const cards = useMemo(() => remoteData
     ? [...new Map([...catalogPage.knownCards, ...collectionPage.knownCards].map(card => [card.code, card])).values()]
     : initialCards, [remoteData, initialCards, catalogPage.knownCards, collectionPage.knownCards]);
@@ -79,6 +82,9 @@ export default function PlayerExperiencePage({
     [cards],
   );
   const ownedCount = remoteData ? collectionPage.totalCount : ownedCards.length;
+  // Un total pendiente o fallido no significa que el jugador tenga cero cartas.
+  const collectionCountPending = remoteData && (collectionPage.loading || !!collectionPage.error);
+  const ownedCountLabel = collectionCountPending ? "—" : ownedCount;
   const filteredCards = useMemo(() => cards.filter((card) => {
     const matchesType = !typeFilter || card.type === typeFilter;
     const matchesCost = costFilter === "" || card.cost === Number(costFilter);
@@ -195,7 +201,7 @@ export default function PlayerExperiencePage({
           <div className="reward-row">
             <div className="reward-card reward-cards">
               <span className="reward-icon" aria-hidden="true">▤</span>
-              <strong>{ownedCount}</strong>
+              <strong>{ownedCountLabel}</strong>
               <span>{ownedCount === 1 ? "carta en colección" : "cartas en colección"}</span>
             </div>
             <div className="reward-card reward-cubes">
@@ -260,11 +266,11 @@ export default function PlayerExperiencePage({
           ))}
         </nav>
         <div className="player-sidebar-spacer" />
-        <div className="player-sidebar-collection">
+        <div className="player-sidebar-collection" aria-busy={remoteData && collectionPage.loading}>
           <span className="arena-mark" aria-hidden="true" />
           <strong>Tu colección</strong>
-          <span>{ownedCount} cartas disponibles</span>
-          <div className="collection-meter"><span style={{ width: `${Math.min(ownedCount / GAME_RULES.initialCollectionSize * 100, 100)}%` }} /></div>
+          <span>{remoteData && collectionPage.loading ? "Consultando colección…" : remoteData && collectionPage.error ? "No se pudo consultar la colección" : `${ownedCount} cartas disponibles`}</span>
+          <div className="collection-meter" aria-hidden="true"><span style={{ width: `${Math.min(ownedCount / GAME_RULES.initialCollectionSize * 100, 100)}%`, visibility: collectionCountPending ? "hidden" : "visible" }} /></div>
         </div>
         <button type="button" className="player-admin-link" onClick={onOpenAdmin}>Estudio administrativo</button>
       </aside>
@@ -286,13 +292,13 @@ export default function PlayerExperiencePage({
           </div>
         </header>
 
-        {section === "matchmaking" && <FindMatchPage onBuildDeck={() => setSection("decks")} />}
+        {section === "matchmaking" && <FindMatchPage onBuildDeck={() => setSection("decks")} onMatchUpdate={onRefreshPlayer} />}
         {section === "catalog" && (
           <section className="player-page">
             <header className="player-page-heading">
               <div><p className="eyebrow">Tu próxima estrategia empieza aquí</p><h1>Explora el catálogo</h1>
                 <p>Descubre cartas y encuentra las combinaciones perfectas para tu mazo.</p></div>
-              <div className="owned-summary"><span>▤</span><div><strong>{ownedCount}</strong><small>cartas en tu colección</small></div></div>
+              <div className="owned-summary"><span>▤</span><div><strong>{ownedCountLabel}</strong><small>cartas en tu colección</small></div></div>
             </header>
             <div className="catalog-tools">
               <label>Tipo de carta
@@ -338,7 +344,7 @@ export default function PlayerExperiencePage({
             <header className="player-page-heading">
               <div><p className="eyebrow">Lo que has reunido</p><h1>Mi colección</h1>
                 <p>Las cartas que posees estarán disponibles para tus mazos.</p></div>
-              <div className="owned-summary"><span>▤</span><div><strong>{ownedCount}</strong><small>cartas reunidas</small></div></div>
+              <div className="owned-summary"><span>▤</span><div><strong>{ownedCountLabel}</strong><small>cartas reunidas</small></div></div>
             </header>
             <div className="collection-highlight"><span className="collection-highlight-icon">◈</span>
               <div><strong>{cubeBalance?.toLocaleString("es-ES") ?? "—"} cubos</strong><span>Saldo de la cuenta</span></div>
@@ -390,7 +396,7 @@ export default function PlayerExperiencePage({
               {deckError && <p className="alert error" role="alert">{deckError}</p>}
             </div>
             {remoteData && <SavedDecks key={deckListVersion} knownCards={cardsByCode} />}
-            <div className="section-heading deck-pick-heading"><div><h2>Cartas disponibles</h2><p>Solo puedes agregar cartas de tu colección.</p></div><span>{ownedCount} cartas propias</span></div>
+            <div className="section-heading deck-pick-heading"><div><h2>Cartas disponibles</h2><p>Solo puedes agregar cartas de tu colección.</p></div><span>{ownedCountLabel} cartas propias</span></div>
             <div className="player-card-grid deck-pick-grid">
               {collectionVisible.map((card) => <PlayerCard key={card.code} card={card} quantity={card.quantity}
                 selected={deckCards.includes(card.code)} canAdd={deckCards.length < GAME_RULES.deckSize || deckCards.includes(card.code)}

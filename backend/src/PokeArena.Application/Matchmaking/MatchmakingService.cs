@@ -112,6 +112,7 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
     public async Task<MatchSearchResult> AcceptBotAsync(Guid playerId, Guid searchId, CancellationToken token)
     {
         ValidateIdentity(playerId);
+        MatchmakingFailure? preparationFailure = null;
         var result = await repository.InTransactionAsync(async (session, ct) =>
         {
             var player = PlayerAccess.RequireActive(await session.LockPlayerAsync(playerId, ct));
@@ -135,16 +136,21 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
                 session.AddMatch(match, participant);
                 search.Status = MatchmakingRules.Matched;
                 search.MatchId = match.Id;
+                search.EndReason = null;
             }
             catch (MatchmakingFailure failure)
             {
                 if (failure.Code == "locations_unavailable")
+                {
                     search.EndReason = failure.Message;
+                    preparationFailure = failure;
+                }
                 else
                     throw;
             }
             return Result(search);
         }, token);
+        if (preparationFailure is not null) throw preparationFailure;
         // La expiración debe quedar confirmada aunque la aceptación se rechace.
         if (result.Status != MatchmakingRules.Matched)
             throw new MatchmakingFailure(result.Status == MatchmakingRules.Expired ? "search_expired" : "search_closed",
@@ -275,57 +281,54 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
                     new { turnEndsAt = match.TurnEndsAt.Value });
 
             var players = await session.ReadMatchPlayersAsync(matchId, ct);
-            if (match.TurnNumber >= 6)
+            var choices = await session.ReadMatchLocationChoicesAsync(matchId, ct);
+            await AdvanceDueTurnsAsync(match, players, choices, session, ct);
+            return await BuildMatchStateAsync(match, players, choices, playerId, session, ct);
+        }, token);
+    }
+
+    // Reutiliza las reglas de turnos desde HTTP y el worker bajo el mismo bloqueo transaccional.
+    private async Task AdvanceDueTurnsAsync(GameMatch match, IReadOnlyList<MatchPlayer> players,
+        IReadOnlyList<MatchLocationChoice> choices, IMatchmakingSession session, CancellationToken token)
+    {
+        var now = clock.GetUtcNow().UtcDateTime;
+        while (match.Status == MatchmakingRules.ActiveMatch && match.TurnEndsAt is { } deadline && now >= deadline)
+        {
+            if (match.TurnNumber >= MatchmakingRules.LastTurn)
             {
-                var finalLocations = await session.ReadMatchLocationChoicesAsync(matchId, ct);
-                var ownPlayer = players.Single(player => player.PlayerId == playerId);
-                var opponentPlayer = players.SingleOrDefault(player => player.PlayerId != playerId);
-                var result = await CalculateResultAsync(match, ownPlayer, opponentPlayer, finalLocations, session, ct);
+                var first = players[0];
+                var opponent = players.SingleOrDefault(player => player.PlayerId != first.PlayerId);
+                var result = await CalculateResultAsync(match, first, opponent, choices, session, token);
                 match.Status = MatchmakingRules.CompletedMatch;
                 match.TurnEndsAt = null;
                 match.IsDraw = result.Outcome == "Draw";
-                match.WinnerPlayerId = result.Outcome switch
-                {
-                    "Player" => playerId,
-                    "Opponent" => opponentPlayer?.PlayerId,
-                    _ => null
+                match.WinnerPlayerId = result.Outcome switch {
+                    "Player" => first.PlayerId, "Opponent" => opponent?.PlayerId, _ => null
                 };
-                await SettleWagerAsync(match, players, match.WinnerPlayerId, match.IsDraw.Value, session, ct);
+                await SettleWagerAsync(match, players, match.WinnerPlayerId, match.IsDraw.Value, session, token);
                 foreach (var player in players) player.Active = false;
-                return await BuildMatchStateAsync(match, players,
-                    finalLocations, playerId, session, ct);
+                break;
             }
-
+            // Recuperar una partida atrasada conserva intervalos de 30 segundos, sin reiniciar el reloj.
             match.TurnNumber++;
-            match.TurnStartedAt = now;
-            match.TurnEndsAt = now.AddSeconds(MatchmakingRules.TurnDurationSeconds);
-
-            var choices = await session.ReadMatchLocationChoicesAsync(matchId, ct);
+            match.TurnStartedAt = deadline;
+            match.TurnEndsAt = deadline.AddSeconds(MatchmakingRules.TurnDurationSeconds);
             foreach (var player in players)
             {
-                if (MatchmakingRules.TryDrawCard(player.HandCardIds, player.RemainingCardIds,
-                    out var nextHand, out var nextDeck))
-                {
-                    player.HandCardIds = nextHand;
-                    player.RemainingCardIds = nextDeck;
-                }
+                MatchmakingRules.TryDrawCard(player.HandCardIds, player.RemainingCardIds, out var hand, out var deck);
+                player.HandCardIds = hand;
+                player.RemainingCardIds = deck;
                 player.Energy = TurnEnergy(match.TurnNumber, choices, player);
             }
-
             if (match.IsBot)
             {
-                var botDeck = match.BotCardIds ?? [];
-                match.BotHandCardIds = match.BotHandCardIds ?? [];
-                var botDrawIndex = MatchmakingRules.InitialHandSize + (match.TurnNumber - 1);
-                if (match.BotHandCardIds.Length < MatchmakingRules.MaximumHandSize
-                    && botDrawIndex >= 0 && botDrawIndex < botDeck.Length)
-                    match.BotHandCardIds = match.BotHandCardIds.Append(botDeck[botDrawIndex]).ToArray();
-                match.BotEnergy = MatchmakingRules.BaseTurnEnergy(match.TurnNumber)
-                    + choices.Sum(choice => ReadLocation(choice) is { EnergyMode: "Fixed" } location
-                        ? location.ExtraEnergy : 0);
+                MatchmakingRules.TryDrawCard(match.BotHandCardIds ?? [], match.BotRemainingCardIds,
+                    out var hand, out var deck);
+                match.BotHandCardIds = hand;
+                match.BotRemainingCardIds = deck;
+                match.BotEnergy = InitialTurnEnergy(match.TurnNumber, choices.Select(ReadLocation));
             }
-            return await BuildMatchStateAsync(match, players, choices, playerId, session, ct);
-        }, token);
+        }
     }
 
     // Ranked y Tournament comparten preparación. El match y el emparejamiento
@@ -336,6 +339,10 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
         {
             var cutoff = clock.GetUtcNow().UtcDateTime.AddSeconds(-MatchmakingRules.SearchInactivitySeconds);
             foreach (var inactive in await session.ReadInactiveAsync(cutoff, ct)) ExpireIfInactive(inactive);
+            // Los relojes avanzan aunque ningún navegador consulte la partida.
+            foreach (var due in await session.ReadDueMatchesAsync(clock.GetUtcNow().UtcDateTime, ct))
+                await AdvanceDueTurnsAsync(due, await session.ReadMatchPlayersAsync(due.Id, ct),
+                    await session.ReadMatchLocationChoicesAsync(due.Id, ct), session, ct);
             var created = 0;
             foreach (var context in new[] { MatchmakingRules.Ranked, MatchmakingRules.Tournament })
             foreach (var first in await session.ReadWaitingAsync(context, ct))
@@ -363,6 +370,7 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
                         session.AddMatch(match, firstParticipant, secondParticipant);
                         first.Status = second.Status = MatchmakingRules.Matched;
                         first.MatchId = second.MatchId = match.Id;
+                        first.EndReason = second.EndReason = null;
                         created++;
                     }
                     catch (MatchmakingFailure failure)
@@ -491,9 +499,10 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
                 unchecked(match.PreparationSeed ^ 0x5A17C9E3));
             var botOpeningHand = MatchPreparationRules.OpeningHand(botDeck);
             MatchmakingRules.TryDrawCard(botOpeningHand, botDeck.Skip(MatchmakingRules.InitialHandSize).ToArray(),
-                out var botTurnOneHand, out _);
+                out var botTurnOneHand, out var botTurnOneDeck);
             match.BotCardIds = botDeck.ToArray();
             match.BotHandCardIds = botTurnOneHand;
+            match.BotRemainingCardIds = botTurnOneDeck;
             match.BotCemeteryCardIds = [];
             match.BotEnergy = InitialTurnEnergy(match.TurnNumber, chosen);
         }
@@ -607,8 +616,7 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
         var opponentCemetery = opponentCemeteryIds.Select(id => ToMatchCard(cards, id)).ToArray();
         var opponentState = new MatchOpponentState(match.IsBot, opponentHandIds.Length,
             opponentCemetery, opponentBoard, opponentPlayer?.Energy ?? match.BotEnergy,
-            opponentPlayer?.RemainingCardIds.Length ?? Math.Max(0, (match.BotCardIds?.Length ?? 0)
-                - MatchmakingRules.InitialHandSize - match.TurnNumber));
+            opponentPlayer?.RemainingCardIds.Length ?? match.BotRemainingCardIds.Length);
         MatchResultState? result = null;
         if (match.Status == MatchmakingRules.CompletedMatch)
         {

@@ -37,6 +37,7 @@ public class CatalogFixture : IAsyncLifetime
     private readonly string root = Path.Combine(Path.GetTempPath(), "pokearena-integration-" + Guid.NewGuid().ToString("N"));
     private readonly SymmetricSecurityKey key = new(RandomNumberGenerator.GetBytes(32));
     private WebApplicationFactory<Program>? app;
+    private string databaseConnectionString = "";
     public NpgsqlDataSource Database { get; private set; } = null!;
     public int StoredFiles => Directory.Exists(root) ? Directory.GetFiles(root,"*",SearchOption.AllDirectories).Length : 0;
 
@@ -50,6 +51,7 @@ public class CatalogFixture : IAsyncLifetime
                 "--env", "POSTGRES_PASSWORD="+password, "postgres:17");
             var port = (await Docker("port",container,"5432/tcp")).Trim().Split(':')[^1];
             var connection = $"Host=127.0.0.1;Port={port};Database=postgres;Username=postgres;Password={password}";
+            databaseConnectionString = connection;
             Database = NpgsqlDataSource.Create(connection);
             var ready = false;
             for (var attempt=0; attempt<60; attempt++)
@@ -68,9 +70,10 @@ public class CatalogFixture : IAsyncLifetime
             await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"TestData/matchmaking.sql")));
             await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"TestData/matchmaking_lifecycle.sql")));
             await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"TestData/match_preparation.sql")));
-            await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"TestData/player_decks.sql")));
+            await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"TestData/deck_compatibility.sql")));
             await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"TestData/match_card_actions.sql")));
             await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"TestData/match_results.sql")));
+            await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"TestData/match_start_integration.sql")));
             await ApplyPlayerDeckMigration();
             app = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
             {
@@ -113,6 +116,10 @@ public class CatalogFixture : IAsyncLifetime
 
     public async Task Execute(string sql)
     { await using var command=Database.CreateCommand(sql); await command.ExecuteNonQueryAsync(); }
+
+    // Reutiliza credenciales temporales sin exponerlas en resultados ni archivos del repositorio.
+    public NpgsqlDataSource DatabaseFor(string name) => NpgsqlDataSource.Create(
+        new NpgsqlConnectionStringBuilder(databaseConnectionString) { Database = name }.ConnectionString);
 
     public async Task ApplyPlayerDeckMigration() =>
         await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "TestData/player_decks.sql")));

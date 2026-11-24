@@ -35,7 +35,7 @@ public interface IMatchmakingDeckReader
 {
     // Devuelve todas las cartas, incluso duplicadas, y conserva un deck vacío como lista vacía.
     /// <summary>Obtiene la copia completa del mazo para validarla y fijarla al entrar a la búsqueda.</summary>
-    Task<MatchmakingDeck?> FindAsync(string deckId, CancellationToken cancellationToken);
+    Task<MatchmakingDeck?> FindAsync(Guid playerId, string deckId, CancellationToken cancellationToken);
     /// <summary>Lista únicamente opciones de mazos pertenecientes al jugador indicado.</summary>
     Task<IReadOnlyList<MatchmakingDeckOption>> ListAsync(Guid playerId, CancellationToken cancellationToken);
 }
@@ -58,6 +58,7 @@ public interface IMatchmakingSession
     Task<IReadOnlyList<MatchSearch>> ReadWaitingAsync(string context, CancellationToken cancellationToken);
     /// <summary>Lee búsquedas que superaron el límite de inactividad.</summary>
     Task<IReadOnlyList<MatchSearch>> ReadInactiveAsync(DateTime cutoff, CancellationToken cancellationToken);
+    Task<IReadOnlyList<GameMatch>> ReadDueMatchesAsync(DateTime now, CancellationToken cancellationToken);
     /// <summary>Busca rivales candidatos del mismo contexto y rango Elo.</summary>
     Task<IReadOnlyList<MatchSearch>> ReadCandidatesAsync(MatchSearch search, int range, CancellationToken cancellationToken);
     /// <summary>Lee ubicaciones disponibles para preparar una partida.</summary>

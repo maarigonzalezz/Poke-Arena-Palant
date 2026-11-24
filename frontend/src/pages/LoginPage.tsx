@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getLoginConfiguration, loginWithGoogle, type LoginConfiguration, type LoginResult } from "../services/authApi";
+import { getCurrentPlayer, getLoginConfiguration, loginWithGoogle, type LoginConfiguration, type LoginResult } from "../services/authApi";
 import { loadGoogleIdentity, type GoogleIdentity } from "../services/googleIdentity";
 import PlayerExperiencePage from "./PlayerExperiencePage";
 import "../App.css";
-import { createPlayerDeck, setPlayerAccessToken, signOutPlayer } from "../services/playerApi";
+import { setPlayerAccessToken, signOutPlayer } from "../services/playerApi";
 
 /** Autentica con Google contra la API y continúa a la experiencia del jugador. */
 export default function LoginPage() {
@@ -18,6 +18,16 @@ export default function LoginPage() {
   const callbackRef = useRef<(credential: string) => void>(() => undefined);
   const requestRef = useRef<AbortController | null>(null);
   const isAuthenticated = session !== null;
+  const sessionToken = session?.accessToken;
+
+  // Actualiza el saldo desde la API después de apostar o recibir el resultado de una partida.
+  const refreshPlayer = useCallback(async () => {
+    if (!sessionToken) return;
+    try {
+      const player = await getCurrentPlayer(sessionToken);
+      setSession(current => current?.accessToken === sessionToken ? { ...current, player } : current);
+    } catch { /* El estado de la partida sigue disponible si falla la consulta del perfil. */ }
+  }, [sessionToken]);
 
   // La sesión vive en memoria; recargar la página requiere volver a ingresar.
   const exchange = useCallback(async (credential: string) => {
@@ -99,9 +109,7 @@ export default function LoginPage() {
         remoteData
         cubeBalance={session.player.cubes}
         playerName={session.player.displayName ?? "Jugador"}
-        onSaveDeck={async (name, cardCodes) => {
-          await createPlayerDeck({ name, cardCodes });
-        }}
+        onRefreshPlayer={refreshPlayer}
         onOpenAdmin={() => window.location.assign("/admin")}
         onSignOut={() => {
           signOutPlayer();

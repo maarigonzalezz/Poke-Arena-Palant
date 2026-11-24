@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Buffers.Binary;
 using PokeArena.Domain.Entities;
 
 namespace PokeArena.Domain.Matchmaking;
@@ -11,7 +12,7 @@ public static class MatchPreparationRules
 {
     /// <summary>Crea una semilla impredecible en el servidor para registrar una preparación reproducible.</summary>
     public static long CreateSeed() =>
-        unchecked((long)RandomNumberGenerator.GetInt32(int.MinValue, int.MaxValue) ^ (DateTime.UtcNow.Ticks & 0x7fffffffffffffff));
+        BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(sizeof(long)));
 
     /// <summary>
     /// Elige tres ubicaciones activas con imagen lista, incluidas al menos dos
@@ -19,15 +20,15 @@ public static class MatchPreparationRules
     /// </summary>
     public static IReadOnlyList<Location> ChooseLocations(IReadOnlyList<Location> catalog, long seed)
     {
-        var available = catalog.Where(x => x.Active && x.ImageStatus == "Ready").ToList();
+        var available = catalog.Where(x => x.Active && x.ImageStatus == "Ready").DistinctBy(x => x.Id).ToList();
         var unrestricted = available.Where(IsPlayableAndUnrestricted).ToList();
-        if (unrestricted.Count < 2)
+        if (unrestricted.Count < MatchmakingRules.MinimumUnrestrictedLocations)
             throw new InvalidOperationException("No hay al menos dos ubicaciones jugables sin restricción de turno.");
-        if (available.Count < 3)
+        if (available.Count < MatchmakingRules.LocationCount)
             throw new InvalidOperationException("No hay tres ubicaciones disponibles.");
 
         var rng = new SeededRandom(seed);
-        var playable = Shuffle(unrestricted, rng).Take(2).ToList();
+        var playable = Shuffle(unrestricted, rng).Take(MatchmakingRules.MinimumUnrestrictedLocations).ToList();
         var remaining = Shuffle(available.Where(location => playable.All(x => x.Id != location.Id)).ToList(), rng);
         playable.Add(remaining[0]);
         return Shuffle(playable, rng);

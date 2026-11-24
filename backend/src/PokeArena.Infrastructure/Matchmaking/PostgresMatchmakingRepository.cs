@@ -86,6 +86,12 @@ public sealed class PostgresMatchmakingRepository(PokeArenaDbContext db) : IMatc
                 .OrderBy(x => x.LastPolledAt).ThenBy(x => x.Id)
                 .Take(MatchmakingRules.ProcessingBatchSize).ToListAsync(token);
 
+        // La aplicación decide cómo avanzar; PostgreSQL solo obtiene el lote de relojes vencidos.
+        public async Task<IReadOnlyList<GameMatch>> ReadDueMatchesAsync(DateTime now, CancellationToken token) =>
+            await db.Matches.Where(x => x.Status == MatchmakingRules.ActiveMatch && x.TurnEndsAt <= now)
+                .OrderBy(x => x.TurnEndsAt).ThenBy(x => x.Id)
+                .Take(MatchmakingRules.ProcessingBatchSize).ToListAsync(token);
+
         /// <summary>Filtra posibles rivales por contexto y Elo, priorizando menor diferencia y mayor antigüedad.</summary>
         public async Task<IReadOnlyList<MatchSearch>> ReadCandidatesAsync(MatchSearch search, int range, CancellationToken token) =>
             await db.MatchSearches.Where(x => x.Status == MatchmakingRules.Searching && x.PlayerId != search.PlayerId

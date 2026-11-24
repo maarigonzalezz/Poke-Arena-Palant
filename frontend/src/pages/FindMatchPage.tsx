@@ -18,7 +18,7 @@ function matchImage(path: string | null | undefined) {
  * Pantalla de matchmaking y partida activa. Las acciones se envían a la API y el estado autoritativo
  * se vuelve a leer del servidor; esta página no calcula reglas ni modifica el tablero de forma optimista.
  */
-export default function FindMatchPage({ onBuildDeck }: { onBuildDeck: () => void }) {
+export default function FindMatchPage({ onBuildDeck, onMatchUpdate }: { onBuildDeck: () => void; onMatchUpdate?: () => void }) {
   const [decks, setDecks] = useState<MatchmakingDeckOption[]>([]);
   const [deckId, setDeckId] = useState("");
   const [search, setSearch] = useState<MatchSearch | null>(null);
@@ -29,21 +29,27 @@ export default function FindMatchPage({ onBuildDeck }: { onBuildDeck: () => void
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
   const [matchState, setMatchState] = useState<MatchState | null>(null);
+  const [matchError, setMatchError] = useState("");
   const [battleEvents, setBattleEvents] = useState<string[]>([]);
   const [secondsLeft, setSecondsLeft] = useState(30);
   const request = useRef<AbortController | null>(null);
   const revision = useRef(0);
-  const automaticAdvanceTurn = useRef<number | null>(null);
+  const matchAction = useRef(false);
   const previousMatchState = useRef<MatchState | null>(null);
   const locked = search?.status === "Searching"
     || (search?.status === "Matched" && matchState?.status !== "Completed");
-  const activeMatchId = matchState?.status === "Active" ? matchState.matchId : null;
+  const activeMatchId = search?.status === "Matched" && matchState?.status !== "Completed" ? search.matchId : null;
   const currentTurnEndsAt = matchState?.turnEndsAt;
 
   /** Compara snapshots consecutivos para registrar eventos visibles sin mostrar información privada rival. */
   const receiveMatchState = useCallback((next: MatchState) => {
     // Los eventos se derivan de dos snapshots del servidor, no de acciones locales optimistas.
     const previous = previousMatchState.current;
+    // Una respuesta antigua no puede devolver la interfaz a un turno anterior.
+    if (previous?.matchId === next.matchId && (next.turnNumber < previous.turnNumber
+      || (previous.status === "Completed" && next.status !== "Completed"))) return;
+    if (!previous || previous.matchId !== next.matchId || (previous.status === "Active" && next.status === "Completed"))
+      onMatchUpdate?.();
     const events: string[] = [];
     if (!previous || previous.matchId !== next.matchId) {
       events.push(`Partida iniciada. Ambos campos están listos para el turno ${next.turnNumber}.`);
@@ -72,12 +78,15 @@ export default function FindMatchPage({ onBuildDeck }: { onBuildDeck: () => void
     }
     if (events.length) setBattleEvents(current => [...events, ...current].slice(0, 5));
     previousMatchState.current = next;
+    setMatchError("");
     setMatchState(next);
-  }, []);
+  }, [onMatchUpdate]);
 
   /** Solicita el avance cuando vence el reloj y aplica el estado actualizado que devuelve el servidor. */
   const advanceTurn = useCallback(async () => {
-    if (!matchState || matchState.status !== "Active" || busy || secondsLeft > 0) return;
+    if (!matchState || matchState.status !== "Active" || busy || matchAction.current || secondsLeft > 0) return;
+    matchAction.current = true;
+    revision.current++;
     setBusy(true); setError("");
     try {
       const state = await advanceMatchTurn(matchState.matchId, matchState.turnNumber);
@@ -85,13 +94,17 @@ export default function FindMatchPage({ onBuildDeck }: { onBuildDeck: () => void
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "No se pudo avanzar el turno.");
     } finally {
+      revision.current++;
+      matchAction.current = false;
       setBusy(false);
     }
   }, [matchState, busy, secondsLeft, receiveMatchState]);
 
   /** Ejecuta una acción de carta y conserva el snapshot anterior si la petición falla. */
   async function actWithCard(action: "play" | "discard", cardId: number, locationSlot?: number) {
-    if (!matchState || busy || secondsLeft <= 0) return;
+    if (!matchState || matchState.status !== "Active" || busy || matchAction.current || secondsLeft <= 0) return;
+    matchAction.current = true;
+    revision.current++;
     setBusy(true); setError("");
     try {
       const state = action === "play"
@@ -101,6 +114,8 @@ export default function FindMatchPage({ onBuildDeck }: { onBuildDeck: () => void
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "No se pudo completar la acción con la carta.");
     } finally {
+      revision.current++;
+      matchAction.current = false;
       setBusy(false);
     }
   }
@@ -158,11 +173,12 @@ export default function FindMatchPage({ onBuildDeck }: { onBuildDeck: () => void
   useEffect(() => {
     if (search?.status !== "Matched" || !search.matchId) return;
     const controller = new AbortController();
+    const version = revision.current;
     void getMatchState(search.matchId, controller.signal)
-      .then(state => { if (!controller.signal.aborted) receiveMatchState(state); })
+      .then(state => { if (!controller.signal.aborted && version === revision.current) receiveMatchState(state); })
       .catch(cause => {
         if (!controller.signal.aborted)
-          setError(cause instanceof Error ? cause.message : "No se pudo consultar la partida.");
+          setMatchError(cause instanceof Error ? cause.message : "No se pudo consultar la partida.");
       });
     return () => controller.abort();
   }, [search?.status, search?.matchId, receiveMatchState]);
@@ -171,16 +187,22 @@ export default function FindMatchPage({ onBuildDeck }: { onBuildDeck: () => void
   useEffect(() => {
     if (!activeMatchId) return;
     const controller = new AbortController();
-    const timer = window.setInterval(() => {
-      if (busy) return;
-      void getMatchState(activeMatchId, controller.signal)
-        .then(state => { if (!controller.signal.aborted) receiveMatchState(state); })
-        .catch(cause => {
-          if (!controller.signal.aborted)
-            setError(cause instanceof Error ? cause.message : "No se pudo actualizar la partida.");
-        });
-    }, POLL_INTERVAL_MS);
-    return () => { controller.abort(); window.clearInterval(timer); };
+    let timer: number;
+    async function pollMatch() {
+      const version = revision.current;
+      try {
+        if (busy || matchAction.current || request.current) return;
+        const state = await getMatchState(activeMatchId!, controller.signal);
+        if (!controller.signal.aborted && version === revision.current) receiveMatchState(state);
+      } catch (cause) {
+        if (!controller.signal.aborted && version === revision.current)
+          setMatchError(cause instanceof Error ? cause.message : "No se pudo actualizar la partida.");
+      } finally {
+        if (!controller.signal.aborted) timer = window.setTimeout(() => { void pollMatch(); }, POLL_INTERVAL_MS);
+      }
+    }
+    timer = window.setTimeout(() => { void pollMatch(); }, POLL_INTERVAL_MS);
+    return () => { controller.abort(); window.clearTimeout(timer); };
   }, [activeMatchId, busy, receiveMatchState]);
 
   // Renderiza el reloj con la fecha límite del servidor en vez de contar segundos localmente desde cero.
@@ -194,14 +216,7 @@ export default function FindMatchPage({ onBuildDeck }: { onBuildDeck: () => void
     return () => window.clearInterval(timer);
   }, [currentTurnEndsAt]);
 
-  // El servidor es quien valida y resuelve el avance automático una sola vez por turno.
-  useEffect(() => {
-    if (!matchState || matchState.status !== "Active" || secondsLeft > 0
-      || automaticAdvanceTurn.current === matchState.turnNumber) return;
-    // Evita enviar más de un avance automático para el mismo turno.
-    automaticAdvanceTurn.current = matchState.turnNumber;
-    void advanceTurn();
-  }, [advanceTurn, matchState, secondsLeft]);
+  // El worker avanza el reloj; el navegador consulta el estado y ofrece avance manual como respaldo.
 
   /** Inicia, cancela o acepta una búsqueda de bot; recupera el estado actual si hay una carrera con otra pestaña. */
   async function act(action: "start" | "cancel" | "bot") {
@@ -250,77 +265,11 @@ export default function FindMatchPage({ onBuildDeck }: { onBuildDeck: () => void
     }
   }
 
-  const selectedDeck = decks.find(deck => deck.id === deckId);
-  const searching = search?.status === "Searching";
-  const matched = search?.status === "Matched";
 
   function refresh() {
     setLoading(true); setDeckError(""); setStatusError(""); setReload(value => value + 1);
   }
 
-  return <section className="player-page matchmaking-page" aria-labelledby="matchmaking-title">
-    <header className="player-page-heading matchmaking-heading">
-      <div><p className="eyebrow">TU PRÓXIMO DESAFÍO</p><h1 id="matchmaking-title">Buscar partida</h1>
-        <p>Prepara tu estrategia. La arena te espera.</p></div>
-      <span className="matchmaking-mode"><Icon name="swords" /> {search?.context === "Tournament" ? "Torneo" : "Clasificatoria"}</span>
-    </header>
-
-    <div className="matchmaking-layout">
-      <form className="matchmaking-setup" onSubmit={event => { event.preventDefault(); void act("start"); }} aria-busy={loading || busy}>
-        <header className="matchmaking-panel-heading">
-          <span className="matchmaking-step">01 <span>/ PREPARACIÓN</span></span>
-          <button type="button" className="matchmaking-refresh" disabled={loading || busy} onClick={refresh} aria-label="Actualizar mazos y estado de búsqueda">
-            <Icon name="refresh" /><span>Actualizar</span>
-          </button>
-        </header>
-        <h2>Tu mazo, tu estrategia</h2>
-        <p className="matchmaking-intro">Elige con cuál de tus mazos quieres entrar a la arena.</p>
-
-        <label className="matchmaking-deck-label">Mazo para esta partida
-          <select value={deckId} disabled={loading || busy || locked || !!deckError} onChange={event => { setDeckId(event.target.value); setError(""); }}>
-            <option value="">Selecciona un mazo</option>
-            {decks.map(deck => <option key={deck.id} value={deck.id}>{deck.name}</option>)}
-            {locked && !selectedDeck && <option value={deckId}>Mazo de la búsqueda actual</option>}
-          </select>
-        </label>
-
-        <div className={`matchmaking-deck-preview${deckId ? " has-selection" : ""}`}>
-          <span className="matchmaking-deck-art" aria-hidden="true"><span /><span /><span><Icon name="card" /></span></span>
-          <div><span>{locked ? "MAZO RESERVADO" : "TU SELECCIÓN"}</span>
-            <strong>{selectedDeck?.name ?? (locked ? "Mazo seleccionado" : "Elige tu próximo movimiento")}</strong>
-            <p>{locked ? "Se conservará durante la búsqueda y la partida." : `Tu mazo debe incluir ${GAME_RULES.deckSize} cartas distintas de tu colección.`}</p>
-          </div>
-          {deckId && <span className="matchmaking-selection-mark"><Icon name="check" /></span>}
-        </div>
-
-        {!loading && !deckError && decks.length === 0 && !locked && <p className="matchmaking-empty">Aún no tienes mazos guardados. Crea uno en <strong>Mis mazos</strong> y actualiza la lista para comenzar.</p>}
-        {deckError && <p className="alert error" role="alert">{deckError}</p>}
-
-        <div className="matchmaking-entry-note"><span className="matchmaking-cube" aria-hidden="true">◈</span>
-          <p>Necesitas al menos <strong>{REQUIRED_CUBES} cubos</strong> disponibles para buscar una partida clasificatoria.</p>
-        </div>
-        <button className="player-primary matchmaking-start" type="submit" disabled={loading || busy || locked || !!deckError || !deckId}>
-          <Icon name={matched ? "check" : "swords"} />
-          {busy ? "Procesando…" : loading ? "Consultando tus mazos…" : searching ? "Búsqueda en curso" : matched ? "Partida asignada" : "Buscar partida"}
-          {!busy && !loading && !locked && <Icon name="arrow" />}
-        </button>
-        <p className="matchmaking-setup-hint"><Icon name="shield" />{matched ? "El mazo se mantiene fijo durante la partida." : searching ? "Para usar otro mazo, debes salir de la búsqueda." : "Jugaremos con el mazo que elijas aquí."}</p>
-      </form>
-
-      <div className={`matchmaking-arena${searching ? " is-searching" : ""}${matched ? " is-matched" : ""}`}>
-        <MatchmakingStatus search={search} loading={loading} />
-        {searching && <div className="matchmaking-search-actions">
-          {search.botAvailable && <div className="matchmaking-bot-offer">
-            <span className="matchmaking-bot-icon"><Icon name="bot" /></span>
-            <div><strong>El bot también está listo</strong><p>Juega ahora o sigue esperando un rival. Tú decides.</p></div>
-            <button type="button" className="player-primary" disabled={busy} onClick={() => void act("bot")}><Icon name="bot" />Jugar contra el bot</button>
-          </div>}
-          <button type="button" className="matchmaking-cancel" disabled={busy} onClick={() => void act("cancel")}>Salir de la búsqueda</button>
-        </div>}
-      </div>
-    </div>
-
-    {statusError && <div className="matchmaking-error"><p className="alert error" role="alert">{statusError}</p><button type="button" className="matchmaking-refresh" disabled={loading || busy} onClick={refresh}><Icon name="refresh" />Volver a consultar</button></div>}
   const isPlaying = search?.status === "Matched" && matchState !== null;
 
   return <section className={`player-page match-page${isPlaying ? " match-page-in-game" : ""}`}>
@@ -528,6 +477,7 @@ export default function FindMatchPage({ onBuildDeck }: { onBuildDeck: () => void
     {search?.status === "Expired" && <p className="match-inline-message" role="status">{search.message}</p>}
     {statusError && <p className="alert error" role="alert">{statusError}</p>}
     {error && <p className="alert error" role="alert">{error}</p>}
+    {matchError && <p className="alert error" role="alert">{matchError}</p>}
 
     <footer className="matchmaking-guide" aria-label="Cómo funciona la búsqueda">
       <div><span><Icon name="card" /></span><div><strong>Un mazo propio</strong><p>{GAME_RULES.deckSize} cartas distintas de tu colección.</p></div></div>
@@ -535,43 +485,10 @@ export default function FindMatchPage({ onBuildDeck }: { onBuildDeck: () => void
       <div><span><Icon name="clock" /></span><div><strong>Tú eliges cuándo salir</strong><p>Puedes cancelar antes de encontrar partida.</p></div></div>
     </footer>
     {deckError && <p className="alert error" role="alert">{deckError}</p>}
-    {(deckError || statusError) && <button type="button" className="match-secondary-button" disabled={loading || busy} onClick={() => {
-      setLoading(true); setDeckError(""); setStatusError(""); setReload(value => value + 1);
-    }}>Volver a consultar</button>}
+    <button type="button" className="match-secondary-button" disabled={loading || busy} onClick={refresh}>Actualizar mazos y búsqueda</button>
   </section>;
 }
 
-// Presenta el estado confirmado por la API sin inventar tiempos ni resultados.
-function MatchmakingStatus({ search, loading }: { search: MatchSearch | null; loading: boolean }) {
-  const searching = search?.status === "Searching";
-  const matched = search?.status === "Matched";
-  const expired = search?.status === "Expired";
-  const cancelled = search?.status === "Cancelled";
-  const title = loading ? "Preparando la arena" : searching ? "Buscando a tu rival" : matched ? "¡Partida encontrada!"
-    : expired ? "La búsqueda expiró" : cancelled ? "Búsqueda cancelada" : "Tu próximo rival te espera";
-  const description = loading ? "Estamos consultando tus mazos y el estado de tu búsqueda."
-    : searching ? "Buscamos un jugador con un Elo cercano al tuyo. Mantén esta pantalla abierta."
-      : matched ? "Tu mazo quedó registrado. Ya tienes una partida asignada."
-        : expired ? search.message ?? "La búsqueda terminó por inactividad. Puedes iniciar una nueva."
-          : cancelled ? search.message ?? "Puedes elegir otro mazo y volver cuando estés listo."
-            : "Elige tu mazo y encuentra un nuevo desafío. Nosotros buscamos al oponente.";
-
-  return <div className="matchmaking-status" role="status" aria-live="polite" aria-atomic="true">
-    <span className={`matchmaking-status-tag${searching ? " is-active" : ""}`}><span />
-      {loading ? "CONECTANDO" : searching ? "EN BÚSQUEDA" : matched ? "RIVAL ASIGNADO" : expired || cancelled ? "BÚSQUEDA FINALIZADA" : "LA ARENA TE ESPERA"}
-    </span>
-    <div className="matchmaking-emblem" aria-hidden="true"><span /><span /><div><Icon name={matched ? "check" : expired ? "clock" : searching || loading ? "search" : "swords"} /></div></div>
-    <h2>{title}</h2><p className="matchmaking-status-description">{description}</p>
-    {searching && <>
-      <dl className="matchmaking-elo"><div><dt>Tu Elo</dt><dd>{search.elo}</dd></div><div><dt>Rango actual</dt><dd>±{search.acceptedEloDifference}<small> Elo</small></dd></div></dl>
-      <p className="matchmaking-range-note">Comienza en ±100 y aumenta 50 cada 15 segundos, hasta ±500.</p>
-      {search.context === "Tournament" && <p className="matchmaking-range-note">Búsqueda de torneo en curso.</p>}
-    </>}
-    {matched && <div className="matchmaking-match-id"><span>IDENTIFICADOR DE PARTIDA</span><code>{search.matchId}</code></div>}
-  </div>;
-}
-
-/** Presenta una carta jugada con su imagen completa y estadísticas en el campo. */
 function BoardCard({ card }: { card: MatchBoardCardState }) {
   const imageUrl = matchImage(card.imagePath);
   return <article className="board-card" title={`${card.name} · Costo ${card.cost} · Poder ${card.power}`}>

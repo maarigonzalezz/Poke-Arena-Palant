@@ -12,6 +12,8 @@ public sealed class GameMatch
     // El bot usa una copia del deck fijado al entrar, sin crear jugadores artificiales.
     public long[]? BotCardIds { get; set; }
     public long[]? BotHandCardIds { get; set; }
+    // El mazo restante conserva la próxima carta cuando el bot alcanza siete en mano.
+    public long[] BotRemainingCardIds { get; set; } = [];
     public long[] BotCemeteryCardIds { get; set; } = [];
     public int BotEnergy { get; set; }
     /// <summary>Semilla privada del servidor para reproducir ubicaciones y barajados.</summary>
