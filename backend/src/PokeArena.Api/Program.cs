@@ -1,6 +1,7 @@
 
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using Serilog;
 
 using PokeArena.Api;
 
@@ -21,6 +22,28 @@ using PokeArena.Infrastructure.Matchmaking;
 
 // Punto de entrada: conecta HTTP, autenticación y repositorios del catálogo.
 var builder = WebApplication.CreateBuilder(args);
+
+/*===============================[Serilog]===============================*/
+/* Agregamos Serilog como un respaldo de los logs para generar archivos de logs.
+ * esto permite mantener logs en consola y en archivos.
+ */
+// << Configurar Serilog >>
+Log.Logger = new LoggerConfiguration()
+    .MinimumLevel.Information()
+    .WriteTo.Console()
+    .WriteTo.File(
+        path: "../../logs/poke-arena-.log",    // ruta: /backend/logs/poke-arena-.log
+        rollingInterval: RollingInterval.Hour, // generar/cambiar de archivo cada hora
+        retainedFileCountLimit: 40,            // maximo de 40 archivos en /backend/logs
+        fileSizeLimitBytes: 10 * 1024 * 1024,  // maximo de 10 MB/archivo
+        rollOnFileSizeLimit: true,             // cambiar de archivo al llegar al limite de 10 MB
+        outputTemplate:
+            "{Timestamp:yyyy-MM-dd HH:mm:ss.fff} [{Level:u3}] {Message:lj}{NewLine}{Exception}"
+    )
+    .CreateLogger();
+// << Registrar Serilog >>
+builder.Host.UseSerilog();
+/*===============================[Serilog]===============================*/
 
 builder.Services.AddControllers(options => options.Filters.Add<CatalogExceptionFilter>());
 builder.Services.AddExceptionHandler<UnhandledExceptionHandler>();

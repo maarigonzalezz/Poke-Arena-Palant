@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Security.Claims;
 using PokeArena.Api.Controllers;
 using PokeArena.Application.Catalog;
@@ -16,7 +17,7 @@ public sealed class PlayerCatalogTests
     public async Task Invalid_cost_explains_allowed_range_without_querying_database(int cost)
     {
         var repository = new RecordingRepository();
-        var service = new PlayerCatalogService(repository);
+        var service = new PlayerCatalogService(repository, NullLogger<PlayerCatalogService>.Instance);
         var error = await Assert.ThrowsAsync<CatalogValidationException>(() =>
             service.BrowseAsync(Guid.NewGuid(), new() { Cost = cost }, CancellationToken.None));
         Assert.Contains("0 y 10", error.Errors["cost"]);
@@ -26,7 +27,7 @@ public sealed class PlayerCatalogTests
     [Fact]
     public async Task Invalid_type_lists_all_allowed_types()
     {
-        var service = new PlayerCatalogService(new RecordingRepository());
+        var service = new PlayerCatalogService(new RecordingRepository(), NullLogger<PlayerCatalogService>.Instance);
         var error = await Assert.ThrowsAsync<CatalogValidationException>(() =>
             service.BrowseAsync(Guid.NewGuid(), new() { Type = "Inexistente" }, CancellationToken.None));
         Assert.All(CardTypes.Prefixes.Keys, type => Assert.Contains(type, error.Errors["type"]));
@@ -38,7 +39,7 @@ public sealed class PlayerCatalogTests
     [InlineData(0, 101, "pageSize")]
     public async Task Invalid_pagination_is_rejected(long after, int pageSize, string field)
     {
-        var service = new PlayerCatalogService(new RecordingRepository());
+        var service = new PlayerCatalogService(new RecordingRepository(), NullLogger<PlayerCatalogService>.Instance);
         var error = await Assert.ThrowsAsync<CatalogValidationException>(() =>
             service.BrowseAsync(Guid.NewGuid(), new() { After = after, PageSize = pageSize }, CancellationToken.None));
         Assert.Contains(field, error.Errors.Keys);
@@ -49,7 +50,7 @@ public sealed class PlayerCatalogTests
     {
         var playerId = Guid.NewGuid();
         var repository = new RecordingRepository();
-        var controller = new PlayerCatalogController(new PlayerCatalogService(repository))
+        var controller = new PlayerCatalogController(new PlayerCatalogService(repository, NullLogger<PlayerCatalogService>.Instance))
         {
             ControllerContext = new ControllerContext
             {

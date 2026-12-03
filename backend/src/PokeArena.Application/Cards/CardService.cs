@@ -1,17 +1,20 @@
+using Microsoft.Extensions.Logging;
 using PokeArena.Application.Common;
 
 namespace PokeArena.Application.Cards;
 
 /// <summary>Coordina validación, imágenes y repositorios para los casos de uso de cartas.</summary>
 public sealed class CardService(CatalogValidationService validation, ICardSearchRepository search,
-    ICatalogTransaction transactions, IImageStore images)
+    ICatalogTransaction transactions, IImageStore images, ILogger<CardService> logger)
 {
     public async Task<CardSearchResult> SearchAsync(string actor, CardSearchQuery query, CancellationToken cancellationToken)
     {
         // Una consulta inválida no alcanza el repositorio de búsqueda.
         validation.ValidateSearch(query);
-        return await search.SearchAsync(actor, query, cancellationToken)
+        var result = await search.SearchAsync(actor, query, cancellationToken)
             ?? throw new KeyNotFoundException("La búsqueda no existe o ha expirado.");
+        logger.LogInformation("Se completó la búsqueda de cartas para el actor {Actor}.", actor);
+        return result;
     }
 
     public async Task<CardCreateResult> CreateAsync(string actor, CardCreateQuery query, ImageUpload image,
@@ -23,7 +26,7 @@ public sealed class CardService(CatalogValidationService validation, ICardSearch
         StoredImage? stored = null;
         try
         {
-            return await transactions.RunAsync(actor, key, "create-card", query, image, async session =>
+            var result = await transactions.RunAsync(actor, key, "create-card", query, image, async session =>
             {
                 // Se consulta dentro de la transacción para evitar cambios entre validar y guardar.
                 var ability = validation.ValidateAbility(query,
@@ -31,6 +34,8 @@ public sealed class CardService(CatalogValidationService validation, ICardSearch
                 stored = await images.SaveAsync(image, "cards", cancellationToken);
                 return await session.Cards.CreateAsync(query, ability, stored, cancellationToken);
             }, cancellationToken);
+            logger.LogInformation("Se creó correctamente la carta {CardId} para el actor {Actor}.", result.Item.Id, actor);
+            return result;
         }
         catch
         {

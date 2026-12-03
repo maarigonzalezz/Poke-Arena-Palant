@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using PokeArena.Application.Cards;
 using PokeArena.Application.Common;
 using PokeArena.Domain.Catalogs;
@@ -6,7 +7,7 @@ using PokeArena.Application.Authentication;
 namespace PokeArena.Application.Catalog;
 
 //Valida la exploracion antes de consultar el catalogo o la coleccion.
-public sealed class PlayerCatalogService(IPlayerCatalogRepository repository)
+public sealed class PlayerCatalogService(IPlayerCatalogRepository repository, ILogger<PlayerCatalogService> logger)
 {
     public async Task<PlayerCatalogPage> BrowseAsync(Guid playerId, PlayerCatalogQuery query,
         CancellationToken cancellationToken)
@@ -26,6 +27,9 @@ public sealed class PlayerCatalogService(IPlayerCatalogRepository repository)
             throw new CatalogValidationException(errors);
 
         PlayerAccess.RequireActive(await repository.FindPlayerAsync(playerId, cancellationToken));
-        return await repository.BrowseAsync(playerId, query, PlayerCatalogRules.VisibleCards, cancellationToken);
+        var page = await repository.BrowseAsync(playerId, query, PlayerCatalogRules.VisibleCards, cancellationToken);
+        logger.LogInformation("Se consultó la página de cartas del jugador {PlayerId}: {ItemCount} de {TotalCount} cartas.",
+            playerId, page.Items.Count, page.TotalCount);
+        return page;
     }
 }

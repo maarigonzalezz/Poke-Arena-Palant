@@ -1,10 +1,12 @@
+using Microsoft.Extensions.Logging;
+
 using PokeArena.Application.Authentication;
 using PokeArena.Domain.Catalogs;
 
 namespace PokeArena.Application.Inventory;
 
 // Decide las reglas de inventario; el repositorio solo consulta y persiste datos.
-public sealed class InventoryService(IInventoryRepository repository)
+public sealed class InventoryService(IInventoryRepository repository, ILogger<InventoryService> logger)
 {
     public async Task<PlayerProfileResult> ConsultAsync(Guid playerId, CancellationToken cancellationToken)
     {
@@ -29,12 +31,18 @@ public sealed class InventoryService(IInventoryRepository repository)
                 var player = PlayerAccess.RequireActive(state.Player);
                 if (state.Delivered) return new InitialCollectionResult("Completed");
                 if (player.Cubes != 0 || state.HasCards || state.HasMovements)
+                {
+                    logger.LogInformation("No se puede completar la entrega inicial al jugador {PlayerId}; la cuenta ya tiene un inventario previo.", playerId);
                     return new InitialCollectionResult("LegacyReview", "La cuenta tiene un inventario previo sin registro de entrega inicial; requiere revisión.");
+                }
 
                 // El catálogo de pruebas admite imágenes pendientes; solo importan rareza y actividad.
-                var available = (await session.ReadCardIdsAsync(GameRules.CommonRarity, true, token)).Distinct().ToList();
+                var available = (await session.ReadCardIdsAsync(GameRules.CommonRarity, true, "Ready", token)).Distinct().ToList();
                 if (available.Count < GameRules.InitialCollectionSize)
-                    return new InitialCollectionResult("PendingCatalog", "No hay suficientes cartas comunes; el juego aún no está disponible.");
+                {
+                    logger.LogError("No hay suficientes cartas comunes para realizar la entrega inicial al jugador {PlayerId}.", playerId);
+                    return new InitialCollectionResult("PendingCatalog", "No hay suficientes cartas comunes; el juego aún no está disponible.");   
+                }
                 var chosen = new List<long>(GameRules.InitialCollectionSize);
                 while (chosen.Count < GameRules.InitialCollectionSize)
                 {
@@ -43,13 +51,15 @@ public sealed class InventoryService(IInventoryRepository repository)
                     available.RemoveAt(index);
                 }
                 // La selección y el premio siempre proceden del servidor, nunca del formulario.
+                logger.LogInformation("Se entregó la colección inicial al jugador {PlayerId}.", playerId);
                 await session.SaveGrantAsync(new(chosen, GameRules.InitialCubes, GameRules.InitialMovementSequence,
                     GameRules.InitialCollectionReason), token);
                 return new InitialCollectionResult("Completed", GrantedNow: true);
             }, cancellationToken);
         }
-        catch (InventoryPersistenceException) when (!cancellationToken.IsCancellationRequested)
+        catch (InventoryPersistenceException ex) when (!cancellationToken.IsCancellationRequested)
         {
+            logger.LogCritical(ex, "No se pudo completar la entrega inicial al jugador {PlayerId}.", playerId);
             return new InitialCollectionResult("PendingRetry", "No se pudo completar la entrega inicial; se reintentará en el próximo ingreso.");
         }
     }

@@ -85,8 +85,9 @@ public sealed class PostgresInventoryRepository(PokeArenaDbContext db, ILogger<P
     {
         public Task<InventoryState> ReadStateAsync(CancellationToken token) => owner.ReadState(playerId, player, token);
 
-        public Task<List<long>> ReadCardIdsAsync(string rarity, bool active, CancellationToken token) =>
-            owner.db.Cards.AsNoTracking().Where(card => card.Active == active && card.Rarity == rarity)
+        public Task<List<long>> ReadCardIdsAsync(string rarity, bool active, string ImageStatus, CancellationToken token) =>
+            owner.db.Cards.AsNoTracking().Where(card => card.Active == active &&
+                 card.Rarity == rarity && card.ImageStatus == ImageStatus)
                 .OrderBy(card => card.Id).Select(card => card.Id).ToListAsync(token);
 
         public async Task SaveGrantAsync(InitialCollectionGrant grant, CancellationToken token)
