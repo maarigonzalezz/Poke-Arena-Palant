@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
 using PokeArena.Application.Cards;
 using PokeArena.Application.Common;
 using PokeArena.Application.Locations;
@@ -32,7 +33,8 @@ public sealed class CatalogServicesTests
     [Fact]
     public async Task Invalid_search_never_reaches_repository()
     {
-        var service = new CardService(new(), new UnexpectedSearch(), new ProbeTransaction(), new UnexpectedImages());
+        var service = new CardService(new(NullLogger<CatalogValidationService>.Instance), new UnexpectedSearch(),
+            new ProbeTransaction(), new UnexpectedImages(), NullLogger<CardService>.Instance);
         var error = await Assert.ThrowsAsync<CatalogValidationException>(() =>
             service.SearchAsync("admin", new CardSearchQuery { MinCost = 5, MaxCost = 2 }, default));
         Assert.Equal("invalid_search_criteria", error.Type);
@@ -45,7 +47,8 @@ public sealed class CatalogServicesTests
     public async Task Invalid_card_never_opens_transaction(string type, string key, string field)
     {
         var transaction = new ProbeTransaction();
-        var service = new CardService(new(), new UnexpectedSearch(), transaction, new UnexpectedImages());
+        var service = new CardService(new(NullLogger<CatalogValidationService>.Instance), new UnexpectedSearch(),
+            transaction, new UnexpectedImages(), NullLogger<CardService>.Instance);
         var error = await Assert.ThrowsAsync<CatalogValidationException>(() =>
             service.CreateAsync("admin", Card(type), new ImageUpload([]), key, default));
         Assert.Contains(field, error.Errors.Keys);
@@ -56,7 +59,8 @@ public sealed class CatalogServicesTests
     public async Task Invalid_location_never_opens_transaction()
     {
         var transaction = new ProbeTransaction();
-        var service = new LocationService(new(), transaction, new UnexpectedImages());
+        var service = new LocationService(new(NullLogger<CatalogValidationService>.Instance), transaction,
+            new UnexpectedImages(), NullLogger<LocationService>.Instance);
         var error = await Assert.ThrowsAsync<CatalogValidationException>(() =>
             service.CreateAsync("admin", Location("Otro"), new ImageUpload([]), "key", default));
         Assert.Contains("location", error.Errors.Keys);
@@ -70,7 +74,8 @@ public sealed class CatalogServicesTests
         var ability = exists ? new AbilityItem("HAB-000", "Agua", null, null,
             JsonSerializer.SerializeToElement(new { }), "Agua") : null;
         var transaction = new ProbeTransaction(new AbilitySession(ability));
-        var service = new CardService(new(), new UnexpectedSearch(), transaction, new UnexpectedImages());
+        var service = new CardService(new(NullLogger<CatalogValidationService>.Instance), new UnexpectedSearch(),
+            transaction, new UnexpectedImages(), NullLogger<CardService>.Instance);
         var error = await Assert.ThrowsAsync<CatalogValidationException>(() =>
             service.CreateAsync("admin", Card(), new ImageUpload([]), "key", default));
         Assert.Contains("abilityCode", error.Errors.Keys);

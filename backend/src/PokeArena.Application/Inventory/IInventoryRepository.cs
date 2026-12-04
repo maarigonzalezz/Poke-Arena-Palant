@@ -11,7 +11,7 @@ public sealed record InitialCollectionGrant(IReadOnlyList<long> CardIds, int Cub
 public interface IInventoryWriteSession
 {
     Task<InventoryState> ReadStateAsync(CancellationToken cancellationToken);
-    Task<List<long>> ReadCardIdsAsync(string rarity, bool active, CancellationToken cancellationToken);
+    Task<List<long>> ReadCardIdsAsync(string rarity, bool active, string ImageStatus, CancellationToken cancellationToken);
     Task SaveGrantAsync(InitialCollectionGrant grant, CancellationToken cancellationToken);
 }
 

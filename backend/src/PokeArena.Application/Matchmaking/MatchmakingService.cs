@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using PokeArena.Application.Authentication;
 using System.Buffers.Binary;
 using System.Text.Json;
@@ -8,7 +9,8 @@ using PokeArena.Domain.Matchmaking;
 namespace PokeArena.Application.Matchmaking;
 
 // Todas las decisiones de admisión y selección de rival pertenecen a Application.
-public sealed class MatchmakingService(IMatchmakingRepository repository, IMatchmakingDeckReader decks, TimeProvider clock)
+public sealed class MatchmakingService(IMatchmakingRepository repository, IMatchmakingDeckReader decks, TimeProvider clock,
+    ILogger<MatchmakingService> logger)
     : IMatchmakingDeckGuard
 {
     /// <summary>Inicia una búsqueda clasificatoria después de validar la cuenta y el mazo del jugador.</summary>
@@ -67,6 +69,8 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
             search.LastCheckedAt = search.CreatedAt;
             search.LastPolledAt = search.CreatedAt;
             await session.AddSearchAsync(search, ct);
+            logger.LogInformation("El jugador {PlayerId} inició la búsqueda de emparejamiento {SearchId} en el contexto {Context}.",
+                playerId, context, search.Id);
             return Result(search);
         }, token);
     }
@@ -104,6 +108,8 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
                     new { search.MatchId });
             if (!ExpireIfInactive(search) && search.Status == MatchmakingRules.Searching)
                 search.Status = MatchmakingRules.Cancelled;
+            logger.LogInformation("El jugador {PlayerId} finalizó la búsqueda de emparejamiento {SearchId} con estado {Status}.",
+                playerId, searchId, search.Status);
             return Result(search);
         }, token);
     }
@@ -144,6 +150,8 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
                 {
                     search.EndReason = failure.Message;
                     preparationFailure = failure;
+                    logger.LogError(failure, "No se pudo preparar una partida contra el bot para el jugador {PlayerId} y la búsqueda {SearchId}.",
+                        playerId, searchId);
                 }
                 else
                     throw;
@@ -155,6 +163,8 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
         if (result.Status != MatchmakingRules.Matched)
             throw new MatchmakingFailure(result.Status == MatchmakingRules.Expired ? "search_expired" : "search_closed",
                 result.Message ?? "La búsqueda ya no está abierta.", 409, new { searchId, result.Status });
+        logger.LogInformation("El jugador {PlayerId} aceptó la partida contra el bot {MatchId} para la búsqueda {SearchId}.",
+            playerId, result.MatchId, searchId);
         return result;
     }
 
@@ -226,6 +236,8 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
             ownPlayer.PlayedCardIds = ownPlayer.PlayedCardIds.Append(cardId).ToArray();
             ownPlayer.PlayedLocationSlots = ownPlayer.PlayedLocationSlots.Append(locationSlot).ToArray();
             ownPlayer.Energy -= cost;
+            logger.LogInformation("El jugador {PlayerId} jugó la carta {CardId} en la partida {MatchId}, ubicación {LocationSlot}.",
+                playerId, cardId, matchId, locationSlot);
             return await BuildMatchStateAsync(match, players,
                 await session.ReadMatchLocationChoicesAsync(matchId, ct), playerId, session, ct);
         }, token);
@@ -249,6 +261,8 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
                 throw new MatchmakingFailure("card_not_in_hand", "Esa carta no está en su mano.", 409);
             ownPlayer.HandCardIds = ownPlayer.HandCardIds.Where(id => id != cardId).ToArray();
             ownPlayer.CemeteryCardIds = ownPlayer.CemeteryCardIds.Append(cardId).ToArray();
+            logger.LogInformation("El jugador {PlayerId} descartó la carta {CardId} en la partida {MatchId}.",
+                playerId, cardId, matchId);
             return await BuildMatchStateAsync(match, players,
                 await session.ReadMatchLocationChoicesAsync(matchId, ct), playerId, session, ct);
         }, token);
@@ -376,13 +390,20 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
                     catch (MatchmakingFailure failure)
                     {
                         if (failure.Code == "locations_unavailable")
+                        {
+                            if (first.EndReason != failure.Message || second.EndReason != failure.Message)
+                                logger.LogError(failure, "No se pudo preparar la partida para las búsquedas {FirstSearchId} y {SecondSearchId}.",
+                                    first.Id, second.Id);
                             first.EndReason = second.EndReason = failure.Message;
+                        }
                         else
                             throw;
                     }
                     break;
                 }
             }
+            if (created > 0)
+                logger.LogInformation("El emparejamiento creó {MatchCount} partidas.", created);
             return created;
         }, token);
 

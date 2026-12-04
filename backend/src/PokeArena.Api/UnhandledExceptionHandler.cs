@@ -8,7 +8,7 @@ public sealed class UnhandledExceptionHandler(ILogger<UnhandledExceptionHandler>
     public async ValueTask<bool> TryHandleAsync(HttpContext context, Exception exception, CancellationToken cancellationToken)
     {
         if (context.RequestAborted.IsCancellationRequested) return false;
-        logger.LogError(exception, "Fallo inesperado en {Method} {Path}.", context.Request.Method, context.Request.Path);
+        logger.LogCritical(exception, "Fallo inesperado en {Method} {Path}.", context.Request.Method, context.Request.Path);
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
         await context.Response.WriteAsJsonAsync(new {
             type = "internal_error",

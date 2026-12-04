@@ -1,15 +1,19 @@
+using Microsoft.Extensions.Logging;
 using PokeArena.Application.Authentication;
 using PokeArena.Domain.Catalogs;
 using PokeArena.Domain.Decks;
 
 namespace PokeArena.Application.Decks;
 
-public sealed class DeckService(IDeckRepository decks, IPlayerRepository players, TimeProvider clock)
+public sealed class DeckService(IDeckRepository decks, IPlayerRepository players, TimeProvider clock,
+    ILogger<DeckService> logger)
 {
     public async Task<IReadOnlyList<DeckResult>> ListAsync(Guid playerId, CancellationToken token)
     {
         PlayerAccess.RequireActive(await players.FindAsync(playerId, token));
-        return await decks.ListAsync(playerId, token);
+        var result = await decks.ListAsync(playerId, token);
+        logger.LogInformation("Se consultaron {DeckCount} mazos del jugador {PlayerId}.", result.Count, playerId);
+        return result;
     }
 
     public async Task<DeckResult> FindAsync(Guid playerId, Guid deckId, CancellationToken token)
@@ -60,6 +64,7 @@ public sealed class DeckService(IDeckRepository decks, IPlayerRepository players
             var deck = new PlayerDeck(playerId, name, createdAt,
                 codes.Select(code => ownedByCode[code].CardId).ToArray());
             session.Add(deck);
+            logger.LogInformation("Se creó el mazo {DeckId} para el jugador {PlayerId}.", deck.Id, playerId);
             return new DeckResult(deck.Id, deck.Name, codes, deck.CreatedAt);
         }, token);
     }
