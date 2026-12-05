@@ -98,6 +98,21 @@ builder.Services.AddScoped<MatchmakingService>();
 builder.Services.AddScoped<IMatchmakingDeckGuard>(services => services.GetRequiredService<MatchmakingService>());
 builder.Services.AddScoped<IMatchmakingRepository, PostgresMatchmakingRepository>();
 builder.Services.AddScoped<IMatchmakingDeckReader, PostgresMatchmakingDeckReader>();
+// Solo las opciones del selector admiten caché; la cola y las partidas conservan lectura oficial.
+builder.Services.AddOptions<MatchmakingCacheOptions>().Configure(options =>
+{
+    builder.Configuration.GetSection(MatchmakingCacheOptions.SectionName).Bind(options);
+    options.ConnectionString = builder.Configuration.GetConnectionString("Redis");
+    options.Environment = builder.Environment.EnvironmentName;
+}).Validate(options => !options.Enabled || !string.IsNullOrWhiteSpace(options.ConnectionString),
+    "Falta ConnectionStrings:Redis para habilitar el caché de matchmaking.")
+  .Validate(options => options.DeckOptionsTtlSeconds is >= 1 and <= 300
+    && options.MaximumPayloadBytes is >= 1024 and <= 1048576
+    && options.OperationTimeoutMilliseconds is >= 50 and <= 2000
+    && options.FailureCooldownSeconds is >= 1 and <= 60, "Límites de caché de matchmaking inválidos.")
+  .ValidateOnStart();
+builder.Services.AddSingleton<RedisMatchmakingDeckCache>();
+builder.Services.AddScoped<IMatchmakingDeckOptions, CachedMatchmakingDeckOptions>();
 builder.Services.AddHostedService<MatchmakingWorker>();
 
 // Registra Google, emisión propia y autorización administrativa separada.

@@ -103,9 +103,9 @@ public class CatalogFixture : IAsyncLifetime
     }
 
     // Firma tokens de prueba para comprobar usuarios anónimos, administradores y otros roles.
-    public HttpClient Client(string? role="ContentAdmin", string actor="admin-tests")
+    public HttpClient Client(string? role="ContentAdmin", string actor="admin-tests", WebApplicationFactory<Program>? instance=null)
     {
-        var client=app!.CreateClient();
+        var client=(instance ?? app!).CreateClient();
         if (role is null) return client;
         var token=new JwtSecurityToken("catalog-tests","catalog-tests",
             new[] { new Claim("sub",actor), new Claim("role",role) },
@@ -143,6 +143,10 @@ public class CatalogFixture : IAsyncLifetime
         app!.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration((_, config) =>
             config.AddInMemoryCollection(new Dictionary<string, string?> { ["Matchmaking:RunWorker"] = "true" })));
 
+    // Permite verificar infraestructura real entre hosts sin sustituir servicios del negocio.
+    public WebApplicationFactory<Program> ConfiguredInstance(Action<IWebHostBuilder> configure) =>
+        app!.WithWebHostBuilder(configure);
+
     // Reinicia únicamente la base desechable para que cada caso tenga datos controlados.
     public async Task Reset()
     {
@@ -157,7 +161,7 @@ public class CatalogFixture : IAsyncLifetime
         if (Directory.Exists(root)) Directory.Delete(root,true);
     }
 
-    private static async Task<string> Docker(params string[] args)
+    internal static async Task<string> Docker(params string[] args)
     {
         var info=new ProcessStartInfo("docker") { RedirectStandardOutput=true, RedirectStandardError=true, UseShellExecute=false, CreateNoWindow=true };
         foreach (var arg in args) info.ArgumentList.Add(arg);

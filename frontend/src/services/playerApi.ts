@@ -149,7 +149,7 @@ export interface MatchState {
 }
 
 // Solo consulta los mazos existentes; su creación pertenece al módulo de mazos.
-/** Obtiene los mazos disponibles del jugador sin usar respuestas cacheadas. */
+/** Obtiene los mazos del jugador sin reutilizar la caché HTTP del navegador. */
 export function getMatchmakingDecks(signal?: AbortSignal): Promise<MatchmakingDeckOption[]> {
   return request("/api/player/matchmaking/decks", { signal, cache: "no-store" });
 }

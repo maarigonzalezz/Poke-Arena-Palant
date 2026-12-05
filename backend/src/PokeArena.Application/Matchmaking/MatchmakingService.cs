@@ -10,7 +10,7 @@ namespace PokeArena.Application.Matchmaking;
 
 // Todas las decisiones de admisión y selección de rival pertenecen a Application.
 public sealed class MatchmakingService(IMatchmakingRepository repository, IMatchmakingDeckReader decks, TimeProvider clock,
-    ILogger<MatchmakingService> logger)
+    ILogger<MatchmakingService> logger, IPlayerRepository players, IMatchmakingDeckOptions deckOptions)
     : IMatchmakingDeckGuard
 {
     /// <summary>Inicia una búsqueda clasificatoria después de validar la cuenta y el mazo del jugador.</summary>
@@ -172,11 +172,9 @@ public sealed class MatchmakingService(IMatchmakingRepository repository, IMatch
     public async Task<IReadOnlyList<MatchmakingDeckOption>> DecksAsync(Guid playerId, CancellationToken token)
     {
         ValidateIdentity(playerId);
-        return await repository.InTransactionAsync(async (session, ct) =>
-        {
-            PlayerAccess.RequireActive(await session.LockPlayerAsync(playerId, ct));
-            return await decks.ListAsync(playerId, ct);
-        }, token);
+        // La autorización se consulta siempre; Redis no debe retener el bloqueo global de la cola.
+        PlayerAccess.RequireActive(await players.FindAsync(playerId, token));
+        return await deckOptions.ListAsync(playerId, token);
     }
 
     /// <summary>Construye el estado visible para el participante sin exponer la mano ni el orden del mazo rival.</summary>

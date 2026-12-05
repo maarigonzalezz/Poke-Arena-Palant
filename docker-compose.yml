@@ -43,6 +43,20 @@ services:
       timeout: 5s
       retries: 10
 
+  # Caché descartable: perder Redis no elimina búsquedas, partidas ni mazos.
+  redis:
+    image: redis:8-alpine
+    container_name: pokearena-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:56379:6379"
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+
   mongodb:
     image: mongo:8
     container_name: pokearena-mongodb

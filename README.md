@@ -3,6 +3,18 @@
 El flujo de ramas, las entregas y las revisiones se describen en [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md).
 La activación de protecciones requiere los pasos de [.github/SETUP.md](.github/SETUP.md).
 
+## Caché de Buscar partida
+
+El selector de mazos usa Redis con Cache-Aside y TTL absoluto de 30 segundos. La cuenta se comprueba en PostgreSQL y la creación de un mazo invalida su lista después del commit. Estado de búsqueda, presencia, saldo, validación del deck y partidas continúan usando PostgreSQL. Si Redis falla, las opciones se consultan directamente en la base de datos.
+
+```powershell
+docker compose up -d redis
+dotnet restore backend/src/PokeArena.Api
+dotnet run --project backend/src/PokeArena.Api --launch-profile http
+```
+
+Development ya apunta a `localhost:56379`; no se necesita un `.env` nuevo para la API. Configuración, políticas, limitaciones y comandos de prueba están en [ADR-03: caché de matchmaking](docs/adr-03-cache-matchmaking.md).
+
 ## Probar partidas desde la interfaz
 
 1. Inicie PostgreSQL local y la API configurada para usarlo. El puerto publicado por Compose es `55432`; MongoDB usa `27018` para evitar conflictos con una instalación local.

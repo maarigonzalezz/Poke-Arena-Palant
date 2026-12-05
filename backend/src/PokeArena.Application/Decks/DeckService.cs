@@ -2,11 +2,12 @@ using Microsoft.Extensions.Logging;
 using PokeArena.Application.Authentication;
 using PokeArena.Domain.Catalogs;
 using PokeArena.Domain.Decks;
+using PokeArena.Application.Matchmaking;
 
 namespace PokeArena.Application.Decks;
 
 public sealed class DeckService(IDeckRepository decks, IPlayerRepository players, TimeProvider clock,
-    ILogger<DeckService> logger)
+    ILogger<DeckService> logger, IMatchmakingDeckOptions matchmakingDeckOptions)
 {
     public async Task<IReadOnlyList<DeckResult>> ListAsync(Guid playerId, CancellationToken token)
     {
@@ -50,7 +51,7 @@ public sealed class DeckService(IDeckRepository decks, IPlayerRepository players
             throw new DeckFailure("duplicate_deck_cards", $"Cartas repetidas: {string.Join(", ", duplicates)}.", 400,
                 new { cardCodes = duplicates });
 
-        return await decks.CreateOnceAsync(playerId, key, name, codes, async (session, ct) =>
+        var result = await decks.CreateOnceAsync(playerId, key, name, codes, async (session, ct) =>
         {
             var ownedCards = await session.ReadOwnedCardsAsync(codes, ct);
             var ownedByCode = ownedCards.ToDictionary(card => card.Code, StringComparer.Ordinal);
@@ -67,5 +68,8 @@ public sealed class DeckService(IDeckRepository decks, IPlayerRepository players
             logger.LogInformation("Se creó el mazo {DeckId} para el jugador {PlayerId}.", deck.Id, playerId);
             return new DeckResult(deck.Id, deck.Name, codes, deck.CreatedAt);
         }, token);
+        // CreateOnceAsync ya confirmó; fallar al invalidar nunca revierte un mazo guardado.
+        await matchmakingDeckOptions.InvalidateAsync(playerId);
+        return result;
     }
 }
