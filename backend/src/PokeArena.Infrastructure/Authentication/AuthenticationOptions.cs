@@ -10,7 +10,7 @@ public sealed class GoogleIdentityOptions
         && ClientId.EndsWith(".apps.googleusercontent.com", StringComparison.Ordinal);
 }
 
-// La clave de firma solo reside en User Secrets o variables del servidor.
+// La clave de firma se carga desde la configuración privada del backend.
 public sealed class PlatformTokenOptions
 {
     public const string Scheme = "Platform";

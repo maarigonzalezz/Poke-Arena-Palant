@@ -1,4 +1,6 @@
 
+using Azure.Core;
+using Azure.Identity;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Serilog;
@@ -22,6 +24,18 @@ using PokeArena.Infrastructure.Matchmaking;
 
 // Punto de entrada: conecta HTTP, autenticación y repositorios del catálogo.
 var builder = WebApplication.CreateBuilder(args);
+
+if (builder.Configuration["KeyVault:Uri"] is { Length: > 0 } vaultAddress)
+{
+    if (!Uri.TryCreate(vaultAddress, UriKind.Absolute, out var vaultUri) || vaultUri.Scheme != Uri.UriSchemeHttps)
+        throw new InvalidOperationException("KeyVault:Uri debe ser la URL HTTPS del almacén de Azure Key Vault.");
+
+    TokenCredential credential = builder.Environment.IsDevelopment()
+        ? new AzureCliCredential()
+        : new ManagedIdentityCredential(ManagedIdentityId.SystemAssigned);
+
+    builder.Configuration.AddAzureKeyVault(vaultUri, credential);
+}
 
 /*===============================[Serilog]===============================*/
 /* Agregamos Serilog como un respaldo de los logs para generar archivos de logs.
